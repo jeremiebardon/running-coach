@@ -129,7 +129,7 @@ def classifier(name: str, template: str, choices: dict[str, float], judge: BaseC
         label = parse_label(reply, choices)
         if label is None:
             raise ValueError(f"{name}: no label in judge reply {reply[:200]!r}")
-        return {"score": choices[label], "label": label}
+        return {"score": choices[label], "label": label, "explanation": reply[:500]}
 
     evaluate.__name__ = name
     return evaluate
