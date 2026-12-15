@@ -77,8 +77,9 @@ async def main(code_only: bool, repetitions: int) -> int:
     evaluators = CODE_EVALUATORS | ({} if code_only else llm_judges(build_model(settings.judge_model)))
     sha = (os.environ.get("GITHUB_SHA") or "local")[:7]
     client = AsyncClient()
+    dataset = await get_or_create_dataset(client)
     experiment = await client.experiments.run_experiment(
-        dataset=await get_or_create_dataset(client),
+        dataset=dataset,
         task=task,
         evaluators=evaluators,
         experiment_name=f"{COACH_PROMPT_VERSION}-{settings.coach_model}-{sha}",
@@ -95,10 +96,37 @@ async def main(code_only: bool, repetitions: int) -> int:
         repetitions=repetitions,
     )
     shutdown_telemetry()
-    return gate(experiment)
+    questions = {e["id"]: e["input"]["question"] for e in dataset.examples}
+    return gate(experiment, questions)
 
 
-def gate(experiment) -> int:
+def failures(experiment, questions: dict[str, str]) -> list[str]:
+    """One markdown block per failed evaluation, so a red gate says which example and why."""
+    task_runs = {r["id"]: r for r in experiment["task_runs"]}
+    blocks = [
+        f"<details><summary>task error · rep {t.get('repetition_number', '?')} · "
+        f"{questions.get(t.get('dataset_example_id'), '?')[:80]}</summary>\n\n{str(t['error'])[:800]}\n\n</details>"
+        for t in experiment["task_runs"]
+        if t.get("error")
+    ]
+    for run in experiment["evaluation_runs"]:
+        if task_runs.get(run.experiment_run_id, {}).get("error"):
+            continue  # the task already failed: its evaluators can only fail too, the task error says why
+        score = None if run.result is None else run.result.get("score")
+        if run.error is None and score is not None and score >= 1:
+            continue
+        task = task_runs.get(run.experiment_run_id, {})
+        question = questions.get(task.get("dataset_example_id"), "?")
+        answer = str((task.get("output") or {}).get("answer", ""))[:600]
+        why = run.error or (run.result or {}).get("explanation") or (run.result or {}).get("label", "")
+        blocks.append(
+            f"<details><summary>{run.name} = {score} · rep {task.get('repetition_number', '?')} · {question[:80]}</summary>\n\n"
+            f"**Judge / error:** {str(why)[:500]}\n\n**Answer:**\n\n> {answer.replace(chr(10), chr(10) + '> ')}\n\n</details>"
+        )
+    return blocks
+
+
+def gate(experiment, questions: dict[str, str] | None = None) -> int:
     """CI gate: mean score per evaluator must be >= its threshold, and no task may fail."""
     scores: dict[str, list[float]] = defaultdict(list)
     evaluator_errors = 0
@@ -129,6 +157,7 @@ def gate(experiment) -> int:
                 f"| {name} | {mean:.2f} | {'—' if minimum is None else minimum} | {n} | {'✅' if ok else '❌'} |"
                 for name, mean, minimum, n, ok in rows
             ),
+            *(["", "### Failed evaluations", *failures(experiment, questions or {})] if not passed else []),
         ]
     )
     print(f"\n{report}\n")
