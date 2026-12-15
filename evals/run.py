@@ -103,8 +103,15 @@ async def main(code_only: bool, repetitions: int) -> int:
 def failures(experiment, questions: dict[str, str]) -> list[str]:
     """One markdown block per failed evaluation, so a red gate says which example and why."""
     task_runs = {r["id"]: r for r in experiment["task_runs"]}
-    blocks = []
+    blocks = [
+        f"<details><summary>task error · rep {t.get('repetition_number', '?')} · "
+        f"{questions.get(t.get('dataset_example_id'), '?')[:80]}</summary>\n\n{str(t['error'])[:800]}\n\n</details>"
+        for t in experiment["task_runs"]
+        if t.get("error")
+    ]
     for run in experiment["evaluation_runs"]:
+        if task_runs.get(run.experiment_run_id, {}).get("error"):
+            continue  # the task already failed: its evaluators can only fail too, the task error says why
         score = None if run.result is None else run.result.get("score")
         if run.error is None and score is not None and score >= 1:
             continue
